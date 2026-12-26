@@ -1,5 +1,5 @@
 // Dutton Translator - Comprehensive Language Registry
-// Supports 130+ languages with ISO codes, native scripts, and Web Speech BCP-47 locales.
+// Supports 105 target languages + Auto Detect with ISO codes, native scripts, and Web Speech BCP-47 locales.
 
 const LANGUAGES = [
   { code: 'auto', name: 'Auto Detect', native: 'Detect Language', speech: 'en-US', flag: '✨' },
@@ -115,7 +115,7 @@ const LANGUAGES = [
 const POPULAR_SOURCE_CODES = ['auto', 'en', 'pa', 'hi', 'es', 'fr', 'de', 'ar'];
 const POPULAR_TARGET_CODES = ['pa', 'en', 'hi', 'es', 'fr', 'de', 'ar', 'zh', 'ja', 'ru'];
 
-// Helper dictionary for instant offline fallback
+// Helper dictionary for instant offline fallback (English <-> Punjabi exact matches)
 const PHRASEBOOK_FALLBACK = {
   'en-pa': {
     'hello': 'ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ',

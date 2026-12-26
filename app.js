@@ -5,7 +5,7 @@
   'use strict';
 
   // --- STATE ---
-  let state = {
+  const state = {
     sourceLang: 'auto',
     targetLang: 'pa', // Default target: Punjabi (ਪੰਜਾਬੀ)
     detectedLang: null,
@@ -14,8 +14,11 @@
     phoneticText: '',
     isTranslating: false,
     isListening: false,
+    isRecognitionStarting: false,
+    speechRecognitionSupported: false,
     userWantsRecording: false, // True while continuous recording is active
-    baseRecordingText: '',     // Holds base passage so text is never erased
+    pendingPostStopTranslate: false,
+    baseRecordingText: '',     // Preserves existing passage across dictation sessions
     recordingSeconds: 0,
     recordingInterval: null,
     activeListeningMode: 'studio', // 'studio' | 'convo-a' | 'convo-b'
@@ -24,11 +27,19 @@
     starred: []
   };
 
-  // Debounce timer for instant typing
+  // Timers & media references
   let debounceTimer = null;
+  let recognitionRestartTimer = null;
+  let toastTimer = null;
+  let toastHideTimer = null;
+  let translationRequestId = 0;
+
   let recognitionInstance = null;
   let audioPlayer = null;
+  let audioTimeoutTimer = null;
   let isPlayingSpeech = false;
+  let playbackSessionId = 0;
+  let currentSpeechKey = '';
   let speechQueue = [];
   let speechQueueIndex = 0;
 
@@ -47,6 +58,13 @@
     viewConversation: document.getElementById('view-conversation'),
     viewPhrasebook: document.getElementById('view-phrasebook'),
     viewHistory: document.getElementById('view-history'),
+
+    // Network Status Indicators
+    networkStatusDot: document.getElementById('network-status-dot'),
+    networkStatusBanner: document.getElementById('network-status-banner'),
+    footerNetworkIndicator: document.getElementById('footer-network-indicator'),
+    footerNetworkDot: document.getElementById('footer-network-dot'),
+    footerNetworkText: document.getElementById('footer-network-text'),
 
     // Studio Elements
     sourceTabsContainer: document.getElementById('source-tabs-container'),
@@ -80,7 +98,7 @@
     btnSpeakSource: document.getElementById('btn-speak-source'),
     btnPaste: document.getElementById('btn-paste'),
 
-    // Target Output & Accent
+    // Target Output & Voice Locale
     targetLangFlag: document.getElementById('target-lang-flag'),
     targetLangDisplay: document.getElementById('target-lang-display'),
     accentBadge: document.getElementById('accent-badge'),
@@ -148,9 +166,60 @@
     bindEvents();
     updateUIForSelectedLanguages();
     updateHistoryCounter();
-
-    // Init Web Speech if available
+    updateNetworkStatusUI();
     setupSpeechRecognition();
+    registerServiceWorker();
+  }
+
+  // --- SERVICE WORKER REGISTRATION ---
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js')
+        .then((registration) => {
+          registration.addEventListener('updatefound', () => {
+            const newWorker = registration.installing;
+            if (!newWorker) return;
+            newWorker.addEventListener('statechange', () => {
+              if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                showToast('App updated for offline and performance improvements.');
+              }
+            });
+          });
+        })
+        .catch((err) => {
+          console.warn('Service worker registration skipped:', err);
+        });
+    });
+  }
+
+  // --- NETWORK STATUS UI ---
+  function updateNetworkStatusUI() {
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+    if (els.networkStatusDot && els.networkStatusBanner) {
+      if (isOnline) {
+        els.networkStatusDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+        els.networkStatusBanner.textContent = '105 TARGET LANGUAGES + AUTO DETECT • PUNJABI-FIRST VOICE SUITE';
+      } else {
+        els.networkStatusDot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+        els.networkStatusBanner.textContent = 'OFFLINE MODE • PUNJABI VAULT & EXACT PHRASE FALLBACK READY';
+      }
+    }
+
+    if (els.footerNetworkIndicator && els.footerNetworkDot && els.footerNetworkText) {
+      if (isOnline) {
+        els.footerNetworkIndicator.className = 'flex items-center gap-1.5 text-emerald-400';
+        els.footerNetworkDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        els.footerNetworkText.textContent = 'Online • Ready';
+      } else {
+        els.footerNetworkIndicator.className = 'flex items-center gap-1.5 text-amber-400';
+        els.footerNetworkDot.className = 'w-2 h-2 rounded-full bg-amber-400';
+        els.footerNetworkText.textContent = 'Offline • Phrasebook Mode';
+      }
+    }
   }
 
   // --- LOCAL STORAGE ---
@@ -182,48 +251,18 @@
     }
   }
 
-  // --- LANGUAGE & ACCENT HELPERS ---
+  // --- LANGUAGE & VOICE LABEL HELPERS ---
   function getLang(code) {
     return LANGUAGES.find(l => l.code === code) || { code, name: code, native: code, flag: '🌐', speech: 'en-US' };
   }
 
-  function getAccentTitle(code) {
-    const accents = {
-      pa: 'Original Punjabi Accent (ਪੰਜਾਬੀ)',
-      en: 'Original English Accent',
-      hi: 'Original Hindi Accent (हिन्दी)',
-      es: 'Original Castilian Spanish Accent',
-      fr: 'Original Parisian French Accent',
-      de: 'Original German Accent',
-      ar: 'Original Arabic Accent (العربية)',
-      zh: 'Original Mandarin Chinese Accent',
-      'zh-TW': 'Original Taiwanese Mandarin Accent',
-      ja: 'Original Japanese Accent (日本語)',
-      ru: 'Original Russian Accent',
-      pt: 'Original Portuguese Accent',
-      it: 'Original Italian Accent',
-      ko: 'Original Korean Accent (한국어)',
-      tr: 'Original Turkish Accent',
-      ur: 'Original Urdu Accent (اردو)',
-      bn: 'Original Bengali Accent (বাংলা)',
-      gu: 'Original Gujarati Accent',
-      mr: 'Original Marathi Accent',
-      ta: 'Original Tamil Accent',
-      te: 'Original Telugu Accent',
-      fa: 'Original Persian Accent',
-      nl: 'Original Dutch Accent',
-      pl: 'Original Polish Accent',
-      th: 'Original Thai Accent',
-      vi: 'Original Vietnamese Accent'
-    };
-    if (accents[code]) return accents[code];
+  function getVoiceBadgeLabel(code) {
     const l = getLang(code);
-    return `Original ${l.name} Accent`;
+    return `${l.name} Voice (${l.speech || code})`;
   }
 
   // --- RENDER TABS ---
   function renderLanguageTabs() {
-    // Source Tabs
     els.sourceTabsContainer.innerHTML = '';
     POPULAR_SOURCE_CODES.forEach(code => {
       const lang = getLang(code);
@@ -236,14 +275,12 @@
       els.sourceTabsContainer.appendChild(btn);
     });
 
-    // Add "More..." dropdown button for Source
     const moreSourceBtn = document.createElement('button');
     moreSourceBtn.className = 'lang-tab text-xs px-2.5 py-1.5 rounded-lg border border-[#38332c] bg-[#1e1d1b] text-[#c8933b] hover:bg-[#252320] flex items-center gap-1';
     moreSourceBtn.innerHTML = `<span>More</span> <i class="fa-solid fa-chevron-down text-[10px]"></i>`;
     moreSourceBtn.addEventListener('click', () => openLanguageModal('source'));
     els.sourceTabsContainer.appendChild(moreSourceBtn);
 
-    // Target Tabs
     els.targetTabsContainer.innerHTML = '';
     POPULAR_TARGET_CODES.forEach(code => {
       const lang = getLang(code);
@@ -256,7 +293,6 @@
       els.targetTabsContainer.appendChild(btn);
     });
 
-    // Add "More..." dropdown button for Target
     const moreTargetBtn = document.createElement('button');
     moreTargetBtn.className = 'lang-tab text-xs px-2.5 py-1.5 rounded-lg border border-[#38332c] bg-[#1e1d1b] text-[#c8933b] hover:bg-[#252320] flex items-center gap-1';
     moreTargetBtn.innerHTML = `<span>More</span> <i class="fa-solid fa-chevron-down text-[10px]"></i>`;
@@ -265,18 +301,20 @@
   }
 
   function setSourceLanguage(code) {
+    stopSpeaking();
     state.sourceLang = code;
     updateUIForSelectedLanguages();
     renderLanguageTabs();
-    if (state.sourceText.trim()) triggerTranslation();
+    if (state.sourceText.trim() || els.sourceText.value.trim()) triggerTranslation();
   }
 
   function setTargetLanguage(code) {
-    if (code === 'auto') return; // Target cannot be auto
+    if (code === 'auto') return;
+    stopSpeaking();
     state.targetLang = code;
     updateUIForSelectedLanguages();
     renderLanguageTabs();
-    if (state.sourceText.trim()) triggerTranslation();
+    if (state.sourceText.trim() || els.sourceText.value.trim()) triggerTranslation();
   }
 
   function updateUIForSelectedLanguages() {
@@ -289,23 +327,21 @@
     els.targetLangFlag.textContent = tLang.flag;
     els.targetLangDisplay.textContent = `${tLang.name} (${tLang.native})`;
 
-    // Update Original Accent Badge
     if (els.accentName) {
-      els.accentName.textContent = getAccentTitle(state.targetLang);
+      els.accentName.textContent = getVoiceBadgeLabel(state.targetLang);
     }
 
-    // Hide or show detected badge
     if (state.sourceLang !== 'auto') {
       els.detectedBadge.classList.add('hidden');
     }
 
-    // Set Textarea direction (RTL support for Arabic, Urdu, Hebrew, etc.)
     els.sourceText.dir = sLang.dir || 'ltr';
     els.targetText.dir = tLang.dir || 'ltr';
   }
 
   // --- SWAP LANGUAGES ---
   function swapLanguages() {
+    stopSpeaking();
     if (state.sourceLang === 'auto') {
       const actualSource = state.detectedLang || 'en';
       state.sourceLang = state.targetLang;
@@ -316,10 +352,9 @@
       state.targetLang = temp;
     }
 
-    // Also swap text if target has content
     if (state.translatedText) {
-      const tempText = state.sourceText;
       state.sourceText = state.translatedText;
+      state.baseRecordingText = state.translatedText;
       els.sourceText.value = state.sourceText;
       updateCharCount();
     }
@@ -328,7 +363,7 @@
     renderLanguageTabs();
     showToast('Languages swapped');
 
-    if (state.sourceText.trim()) {
+    if (els.sourceText.value.trim()) {
       triggerTranslation();
     }
   }
@@ -360,10 +395,14 @@
     });
 
     if (filtered.length === 0) {
-      els.modalLangGrid.innerHTML = `<div class="col-span-2 py-8 text-center text-[#8e887f] text-sm font-mono">No matching languages found.</div>`;
+      const empty = document.createElement('div');
+      empty.className = 'col-span-2 py-8 text-center text-[#8e887f] text-sm font-mono';
+      empty.textContent = 'No matching languages found.';
+      els.modalLangGrid.appendChild(empty);
       return;
     }
 
+    const fragment = document.createDocumentFragment();
     filtered.forEach(lang => {
       const item = document.createElement('button');
       const isSelected = (modalMode === 'source' ? state.sourceLang : state.targetLang) === lang.code;
@@ -393,8 +432,97 @@
         closeLanguageModal();
       });
 
-      els.modalLangGrid.appendChild(item);
+      fragment.appendChild(item);
     });
+    els.modalLangGrid.appendChild(fragment);
+  }
+
+  // --- OFFLINE FALLBACK MATCHING ---
+  function normalizePhraseKey(str) {
+    return String(str || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+  }
+
+  function stripTrailingPunctuation(str) {
+    return str.replace(/[.!?।॥]+$/g, '').trim();
+  }
+
+  function containsGurmukhi(str) {
+    return /[\u0A00-\u0A7F]/.test(str);
+  }
+
+  function containsLatin(str) {
+    return /[a-zA-Z]/.test(str);
+  }
+
+  function matchDictionary(dict, rawText) {
+    if (!dict) return null;
+    const norm = normalizePhraseKey(rawText);
+    if (Object.prototype.hasOwnProperty.call(dict, norm)) {
+      return dict[norm];
+    }
+    const stripped = stripTrailingPunctuation(norm);
+    if (stripped && Object.prototype.hasOwnProperty.call(dict, stripped)) {
+      return dict[stripped];
+    }
+    return null;
+  }
+
+  function lookupOfflineFallback(text, sourceCode, targetCode) {
+    const sl = String(sourceCode || '').toLowerCase();
+    const tl = String(targetCode || '').toLowerCase();
+
+    // 1. English -> Punjabi
+    if (sl === 'en' && tl === 'pa') {
+      const hit = matchDictionary(PHRASEBOOK_FALLBACK['en-pa'], text);
+      if (hit) {
+        return { text: hit, phonetic: '', detectedSource: null, engine: 'Offline Phrasebook' };
+      }
+      return null;
+    }
+
+    // 2. Auto Detect -> Punjabi (only when input is Latin English text without Gurmukhi)
+    if (sl === 'auto' && tl === 'pa') {
+      if (containsLatin(text) && !containsGurmukhi(text)) {
+        const hit = matchDictionary(PHRASEBOOK_FALLBACK['en-pa'], text);
+        if (hit) {
+          return { text: hit, phonetic: '', detectedSource: 'en', engine: 'Offline Phrasebook' };
+        }
+      }
+      return null;
+    }
+
+    // 3. Punjabi -> English (and Auto Detect -> English when input is Gurmukhi Punjabi)
+    if ((sl === 'pa' || (sl === 'auto' && containsGurmukhi(text))) && tl === 'en') {
+      const hit = matchDictionary(PHRASEBOOK_FALLBACK['pa-en'], text);
+      if (hit) {
+        return {
+          text: hit,
+          phonetic: '',
+          detectedSource: sl === 'auto' ? 'pa' : null,
+          engine: 'Offline Phrasebook'
+        };
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  // --- FETCH WITH TIMEOUT HELPER ---
+  async function fetchWithTimeout(url, timeoutMs = 8000) {
+    if (typeof AbortController === 'undefined') {
+      return fetch(url);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // --- CORE TRANSLATION ENGINE ---
@@ -405,101 +533,118 @@
       return;
     }
 
+    const requestId = ++translationRequestId;
     state.sourceText = text;
     setLoadingState(true);
 
     try {
       const result = await translateMultiEngine(text, state.sourceLang, state.targetLang);
-      
+
+      // Ignore stale responses if user triggered a newer translation
+      if (requestId !== translationRequestId) return;
+
       state.translatedText = result.text;
       state.phoneticText = result.phonetic || '';
+      if (els.engineBadge && result.engine) {
+        els.engineBadge.textContent = result.engine;
+      }
+
       if (result.detectedSource) {
         state.detectedLang = result.detectedSource;
         const dLang = getLang(result.detectedSource);
         els.detectedBadge.textContent = `Detected: ${dLang.name}`;
         els.detectedBadge.classList.remove('hidden');
+      } else if (state.sourceLang !== 'auto') {
+        els.detectedBadge.classList.add('hidden');
       }
 
       renderTargetOutput(result.text, result.phonetic);
       logToHistory(text, result.text, state.sourceLang, state.targetLang);
     } catch (err) {
-      console.error('Translation error:', err);
-      renderTargetError('Unable to complete translation. Please check connection and try again.');
+      if (requestId !== translationRequestId) return;
+      console.warn('Translation unavailable:', err.message);
+      if (els.engineBadge) {
+        els.engineBadge.textContent = navigator.onLine === false ? 'Offline' : 'Unavailable';
+      }
+      renderTargetError(err.message);
     } finally {
-      setLoadingState(false);
+      if (requestId === translationRequestId) {
+        setLoadingState(false);
+      }
     }
   }
 
-  // Multi-engine fallback: Google GTX -> MyMemory -> Offline fallback
+  // Multi-engine fallback: Google GTX (public) -> MyMemory (public) -> Offline Phrasebook exact match
   async function translateMultiEngine(text, sl, tl) {
     const sourceCode = sl;
     const targetCode = tl;
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
-    // 1. Google Translate API (fastest, supports Punjabi & 130+ languages natively)
-    try {
-      const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sourceCode)}&tl=${encodeURIComponent(targetCode)}&dt=t&dt=rm&q=${encodeURIComponent(text)}`;
-      const res = await fetch(gUrl);
-      if (res.ok) {
-        const data = await res.json();
-        let translated = '';
-        let phonetic = '';
+    if (isOnline) {
+      // 1. Google Translate public GTX endpoint (best-effort; supports 105 target languages)
+      try {
+        const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sourceCode)}&tl=${encodeURIComponent(targetCode)}&dt=t&dt=rm&q=${encodeURIComponent(text)}`;
+        const res = await fetchWithTimeout(gUrl, 8000);
+        if (res.ok) {
+          const data = await res.json();
+          let translated = '';
+          let phonetic = '';
 
-        if (data && data[0]) {
-          data[0].forEach(chunk => {
-            if (chunk[0]) translated += chunk[0];
-            if (chunk[3]) phonetic += chunk[3] + ' ';
-            else if (chunk[2]) phonetic += chunk[2] + ' ';
-          });
+          if (data && data[0]) {
+            data[0].forEach(chunk => {
+              if (chunk[0]) translated += chunk[0];
+              if (chunk[3]) phonetic += chunk[3] + ' ';
+              else if (chunk[2]) phonetic += chunk[2] + ' ';
+            });
+          }
+
+          const detected = data[2] || (data[8] && data[8][0] ? data[8][0][0] : null);
+
+          if (translated) {
+            return {
+              text: translated,
+              phonetic: phonetic.trim(),
+              detectedSource: detected,
+              engine: 'Google Translate'
+            };
+          }
         }
-
-        const detected = data[2] || (data[8] ? data[8][0][0] : null);
-
-        if (translated) {
-          els.engineBadge.textContent = 'Dutton Neural GTX';
-          return {
-            text: translated,
-            phonetic: phonetic.trim(),
-            detectedSource: detected
-          };
-        }
+      } catch (e) {
+        console.warn('Primary translate request failed, trying MyMemory:', e.message);
       }
-    } catch (e) {
-      console.warn('Google GTX failed, switching to secondary engine:', e);
-    }
 
-    // 2. MyMemory Public Translation API (Secondary fallback)
-    try {
-      const myPair = `${sourceCode === 'auto' ? 'en' : sourceCode}|${targetCode}`;
-      const mUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${myPair}`;
-      const res = await fetch(mUrl);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.responseData && data.responseData.translatedText) {
-          els.engineBadge.textContent = 'Dutton Secondary Engine';
-          return {
-            text: data.responseData.translatedText,
-            phonetic: '',
-            detectedSource: null
-          };
+      // 2. MyMemory Public Translation API (Secondary fallback)
+      try {
+        const myPair = `${sourceCode === 'auto' ? 'en' : sourceCode}|${targetCode}`;
+        const mUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(myPair)}`;
+        const res = await fetchWithTimeout(mUrl, 8000);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.responseData && data.responseData.translatedText && data.responseStatus !== 403) {
+            return {
+              text: data.responseData.translatedText,
+              phonetic: '',
+              detectedSource: null,
+              engine: 'MyMemory Fallback'
+            };
+          }
         }
+      } catch (e) {
+        console.warn('MyMemory fallback failed:', e.message);
       }
-    } catch (e) {
-      console.warn('MyMemory fallback failed:', e);
     }
 
-    // 3. Built-in Offline Phrasebook Fallback
-    const pairKey = `${sourceCode}-${targetCode}`.toLowerCase();
-    const cleanLower = text.toLowerCase().trim();
-    if (PHRASEBOOK_FALLBACK[pairKey] && PHRASEBOOK_FALLBACK[pairKey][cleanLower]) {
-      els.engineBadge.textContent = 'Offline Heritage Vault';
-      return {
-        text: PHRASEBOOK_FALLBACK[pairKey][cleanLower],
-        phonetic: '',
-        detectedSource: null
-      };
+    // 3. Exact-match Offline Punjabi Phrasebook Fallback (en->pa, auto(en)->pa, pa->en)
+    const offlineHit = lookupOfflineFallback(text, sourceCode, targetCode);
+    if (offlineHit) {
+      return offlineHit;
     }
 
-    throw new Error('All translation engines were unreachable.');
+    if (!isOnline) {
+      throw new Error('You are offline. Arbitrary text translation requires an internet connection; exact English ↔ Punjabi phrases and Punjabi Vault text remain available offline.');
+    }
+
+    throw new Error('Translation services are temporarily unreachable and no exact offline phrase match was found.');
   }
 
   function renderTargetOutput(translated, phonetics) {
@@ -516,9 +661,21 @@
   }
 
   function renderTargetError(msg) {
+    state.translatedText = '';
+    state.phoneticText = '';
     els.targetPlaceholder.classList.add('hidden');
     els.targetText.classList.remove('hidden');
-    els.targetText.innerHTML = `<span class="text-red-400 font-sans text-sm"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i> ${msg}</span>`;
+    els.targetText.textContent = '';
+
+    const span = document.createElement('span');
+    span.className = 'text-amber-400 font-sans text-sm flex items-start gap-2';
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-triangle-exclamation mt-0.5 flex-shrink-0';
+    const textNode = document.createTextNode(msg);
+    span.appendChild(icon);
+    span.appendChild(textNode);
+    els.targetText.appendChild(span);
+
     els.targetPhonetics.classList.add('hidden');
   }
 
@@ -545,16 +702,27 @@
   // --- CONTINUOUS SPEECH RECOGNITION (PASSAGE CONTINUATION) ---
   function setupSpeechRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    state.speechRecognitionSupported = Boolean(SpeechRec);
+
     if (!SpeechRec) {
-      console.warn('Web Speech API is not supported in this browser.');
+      if (els.btnMic) {
+        els.btnMic.title = 'Voice dictation is not supported in this browser (try Chrome or Edge)';
+      }
+      if (els.btnConvoMicA) {
+        els.btnConvoMicA.title = 'Voice dictation is not supported in this browser';
+      }
+      if (els.btnConvoMicB) {
+        els.btnConvoMicB.title = 'Voice dictation is not supported in this browser';
+      }
       return;
     }
 
     recognitionInstance = new SpeechRec();
-    recognitionInstance.continuous = true;     // Do not stop automatically
-    recognitionInstance.interimResults = true;  // Real-time dictation
+    recognitionInstance.continuous = true;
+    recognitionInstance.interimResults = true;
 
     recognitionInstance.onstart = () => {
+      state.isRecognitionStarting = false;
       state.isListening = true;
       if (state.activeListeningMode === 'studio') {
         if (els.recordingStatusBar) els.recordingStatusBar.classList.remove('hidden');
@@ -575,6 +743,10 @@
           els.micLabel.textContent = 'Stop Recording';
         }
         startRecordingTimer();
+      } else if (state.activeListeningMode === 'convo-a') {
+        els.btnConvoMicA.classList.add('recording-pulse');
+      } else if (state.activeListeningMode === 'convo-b') {
+        els.btnConvoMicB.classList.add('recording-pulse');
       }
     };
 
@@ -595,7 +767,7 @@
           els.speechLiveInterim.textContent = interim || finalChunk.trim();
         }
 
-        // When words are finalized, append them to the existing passage permanently!
+        // Append finalized speech permanently onto the existing passage
         if (finalChunk.trim()) {
           const trimmed = finalChunk.trim();
           if (state.baseRecordingText) {
@@ -608,69 +780,114 @@
           els.sourceText.value = state.baseRecordingText;
           updateCharCount();
         } else if (interim.trim()) {
-          // Live preview: preserve the entire existing base passage, showing live interim at end
           const lastChar = state.baseRecordingText.slice(-1);
           const needsSpace = state.baseRecordingText && ![' ', '\n'].includes(lastChar);
           els.sourceText.value = state.baseRecordingText + (needsSpace ? ' ' : '') + interim.trim();
           updateCharCount();
         }
       } else if (state.activeListeningMode === 'convo-a') {
-        if (finalChunk.trim()) handleConvoInput('en', finalChunk.trim());
+        if (finalChunk.trim()) {
+          state.userWantsRecording = false;
+          handleConvoInput('en', finalChunk.trim());
+        }
       } else if (state.activeListeningMode === 'convo-b') {
-        if (finalChunk.trim()) handleConvoInput('pa', finalChunk.trim());
+        if (finalChunk.trim()) {
+          state.userWantsRecording = false;
+          handleConvoInput('pa', finalChunk.trim());
+        }
       }
     };
 
     recognitionInstance.onerror = (event) => {
+      state.isRecognitionStarting = false;
       console.warn('Speech recognition error event:', event.error);
-      if (event.error === 'not-allowed') {
+
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        state.pendingPostStopTranslate = false;
         stopListening();
-        showToast('Microphone access denied. Please grant permission in browser settings.');
+        showToast('Microphone permission denied. Please allow microphone access in browser settings.');
+      } else if (event.error === 'audio-capture') {
+        state.pendingPostStopTranslate = false;
+        stopListening();
+        showToast('No microphone was found on this device.');
       } else if (event.error === 'network') {
+        state.pendingPostStopTranslate = false;
         stopListening();
-        showToast('Network issue occurred during speech recognition.');
+        showToast('Voice dictation requires an internet connection in this browser.');
+      } else if (event.error === 'aborted') {
+        if (!state.userWantsRecording) {
+          cleanupRecordingUI();
+        }
+      } else if (event.error === 'no-speech') {
+        // In continuous studio mode, keep session alive; in single-turn convo mode, stop cleanly
+        if (state.activeListeningMode !== 'studio') {
+          stopListening();
+          showToast('No speech detected. Click the mic to try again.');
+        }
+      } else {
+        stopListening();
+        showToast(`Voice dictation error: ${event.error}`);
       }
-      // 'no-speech' is ignored so continuous recording stays active!
     };
 
     recognitionInstance.onend = () => {
-      // IF USER HAS NOT CLICKED STOP, KEEP RECORDING CONTINUOUSLY!
-      if (state.userWantsRecording) {
-        try {
-          recognitionInstance.start();
-        } catch (err) {
-          setTimeout(() => {
-            if (state.userWantsRecording) {
-              try { recognitionInstance.start(); } catch(e){}
-            }
-          }, 150);
-        }
+      state.isRecognitionStarting = false;
+      state.isListening = false;
+
+      // In studio continuous mode, keep listening until the user explicitly clicks Stop
+      if (state.userWantsRecording && state.activeListeningMode === 'studio') {
+        // Restore finalized passage cleanly so partial interim text is never duplicated across browser restarts
+        els.sourceText.value = state.baseRecordingText;
+        updateCharCount();
+
+        clearTimeout(recognitionRestartTimer);
+        recognitionRestartTimer = setTimeout(() => {
+          if (!state.userWantsRecording || state.isListening || state.isRecognitionStarting) return;
+          try {
+            state.isRecognitionStarting = true;
+            recognitionInstance.start();
+          } catch (err) {
+            state.isRecognitionStarting = false;
+            stopListening();
+          }
+        }, 180);
         return;
       }
 
-      // User clicked stop
       cleanupRecordingUI();
-      if (state.activeListeningMode === 'studio' && els.sourceText.value.trim()) {
-        triggerTranslation();
+      if (state.pendingPostStopTranslate) {
+        state.pendingPostStopTranslate = false;
+        if (els.sourceText.value.trim()) {
+          triggerTranslation();
+        }
       }
     };
   }
 
   function startListening(mode = 'studio', langCode = null) {
-    if (!recognitionInstance) {
-      showToast('Speech Recognition is not supported on this browser. Please use Chrome or Edge.');
+    if (!state.speechRecognitionSupported || !recognitionInstance) {
+      showToast('Voice dictation is not supported in this browser. Please use Chrome or Edge, or type/paste text.');
       return;
     }
 
-    // Stop speaking if playing
+    // Prevent duplicate sessions or overlapping playback
+    if (state.isListening || state.isRecognitionStarting) {
+      stopListening(false);
+    }
+
     stopSpeaking();
+    clearTimeout(recognitionRestartTimer);
 
     state.userWantsRecording = true;
+    state.pendingPostStopTranslate = false;
     state.activeListeningMode = mode;
 
     if (mode === 'studio') {
-      // CRITICAL: Preserve whatever text is already in the textarea as a continuous passage!
+      // Preserve whatever text is already in the textarea so dictation appends like a passage
       state.baseRecordingText = els.sourceText.value.trim();
+      recognitionInstance.continuous = true;
+    } else {
+      recognitionInstance.continuous = false;
     }
 
     let targetLocale = 'en-US';
@@ -678,31 +895,59 @@
       const l = getLang(langCode);
       targetLocale = l.speech || 'en-US';
     } else {
-      const sLang = getLang(state.sourceLang === 'auto' ? 'en' : state.sourceLang);
+      const sLang = getLang(state.sourceLang === 'auto' ? (state.detectedLang || 'en') : state.sourceLang);
       targetLocale = sLang.speech || 'en-US';
     }
 
     try {
+      state.isRecognitionStarting = true;
       recognitionInstance.lang = targetLocale;
       recognitionInstance.start();
     } catch (e) {
-      console.warn('Error starting speech:', e);
+      state.isRecognitionStarting = false;
+      console.warn('Error starting speech recognition:', e);
+      stopListening(false);
+      showToast('Unable to start microphone right now. Please try again.');
     }
   }
 
-  function stopListening() {
+  function stopListening(shouldTranslate = true) {
+    const wasStudio = state.activeListeningMode === 'studio';
+    const wasActive = state.isListening || state.isRecognitionStarting || state.userWantsRecording;
+
     state.userWantsRecording = false;
-    state.isListening = false;
-    if (recognitionInstance) {
-      try { recognitionInstance.stop(); } catch(e){}
+    state.isRecognitionStarting = false;
+    clearTimeout(recognitionRestartTimer);
+
+    if (wasStudio && shouldTranslate && els.sourceText.value.trim()) {
+      state.pendingPostStopTranslate = true;
+      state.baseRecordingText = els.sourceText.value.trim();
+    } else {
+      state.pendingPostStopTranslate = false;
     }
+
+    if (recognitionInstance && wasActive) {
+      try {
+        recognitionInstance.stop();
+      } catch (e) {
+        state.isListening = false;
+      }
+    }
+
     cleanupRecordingUI();
+
+    // If recognition was not actively running (e.g., stuck or already ended), still run post-stop translation once
+    if (!state.isListening && state.pendingPostStopTranslate) {
+      state.pendingPostStopTranslate = false;
+      triggerTranslation();
+    }
   }
 
   function cleanupRecordingUI() {
     stopRecordingTimer();
     if (els.recordingStatusBar) els.recordingStatusBar.classList.add('hidden');
     if (els.speechLiveBar) els.speechLiveBar.classList.add('hidden');
+    if (els.speechLiveInterim) els.speechLiveInterim.textContent = '';
     if (els.micRing1) els.micRing1.classList.add('hidden');
     if (els.micRing2) els.micRing2.classList.add('hidden');
     if (els.micRing3) els.micRing3.classList.add('hidden');
@@ -711,15 +956,17 @@
       els.micAudioBars.classList.remove('inline-flex');
     }
     if (els.sourceCard) els.sourceCard.classList.remove('card-recording-glow');
-    els.btnMic.classList.remove('mic-recording-active', 'recording-pulse', 'border-red-500', 'text-red-400');
+    if (els.btnMic) {
+      els.btnMic.classList.remove('mic-recording-active', 'recording-pulse', 'border-red-500', 'text-red-400');
+    }
     if (els.micIcon) {
       els.micIcon.className = 'fa-solid fa-microphone text-base group-hover:scale-110 transition';
     }
     if (els.micLabel) {
       els.micLabel.textContent = 'Voice Input';
     }
-    els.btnConvoMicA.classList.remove('recording-pulse');
-    els.btnConvoMicB.classList.remove('recording-pulse');
+    if (els.btnConvoMicA) els.btnConvoMicA.classList.remove('recording-pulse');
+    if (els.btnConvoMicB) els.btnConvoMicB.classList.remove('recording-pulse');
   }
 
   function startRecordingTimer() {
@@ -741,8 +988,7 @@
     }
   }
 
-  // --- TEXT TO SPEECH (100% ORIGINAL NATIVE ACCENT ENGINE) ---
-  // Smart sentence chunker supporting entire continuous passages in authentic accents
+  // --- TEXT TO SPEECH PIPELINE ---
   function splitTextForAudio(text, maxChars = 160) {
     if (!text) return [];
     const rawSentences = text.match(/[^.!?।॥\n]+[.!?।॥\n]+|[^.!?।॥\n]+$/g) || [text];
@@ -759,7 +1005,6 @@
         if (s.length <= maxChars) {
           cur = s;
         } else {
-          // split long sentence by words
           const words = s.split(/\s+/);
           let sub = '';
           for (const w of words) {
@@ -779,199 +1024,278 @@
     return chunks.length ? chunks : [text.slice(0, maxChars)];
   }
 
+  function findBestSpeechVoice(langCode) {
+    if (!window.speechSynthesis || typeof window.speechSynthesis.getVoices !== 'function') {
+      return { voice: null, matchType: 'none' };
+    }
+
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (!voices.length) {
+      return { voice: null, matchType: 'none' };
+    }
+
+    const targetLangObj = getLang(langCode);
+    const speechLocale = (targetLangObj.speech || langCode || 'en-US').toLowerCase();
+    const baseCode = String(langCode || '').toLowerCase().split('-')[0];
+    const langNameLower = String(targetLangObj.name || '').toLowerCase();
+
+    // 1. Exact locale match (e.g. pa-IN, hi-IN, en-US)
+    const exactVoice = voices.find(v => String(v.lang || '').toLowerCase() === speechLocale);
+    if (exactVoice) {
+      return { voice: exactVoice, matchType: 'exact' };
+    }
+
+    // 2. Language prefix match (e.g. pa or pa-PK, hi or hi-IN)
+    const prefixVoice = voices.find(v => {
+      const vl = String(v.lang || '').toLowerCase();
+      return vl === baseCode || vl.startsWith(`${baseCode}-`) || vl.startsWith(`${baseCode}_`);
+    });
+    if (prefixVoice) {
+      return { voice: prefixVoice, matchType: 'language' };
+    }
+
+    // 3. Explicit language name match in voice label
+    if (langNameLower) {
+      const namedVoice = voices.find(v => String(v.name || '').toLowerCase().includes(langNameLower));
+      if (namedVoice) {
+        return { voice: namedVoice, matchType: 'language' };
+      }
+    }
+
+    // 4. Regional fallback ONLY for Punjabi when no Punjabi voice is installed on device
+    if (baseCode === 'pa') {
+      const regionalHindi = voices.find(v => {
+        const vl = String(v.lang || '').toLowerCase();
+        const vn = String(v.name || '').toLowerCase();
+        return vl === 'hi-in' || vl.startsWith('hi-') || vl === 'hi' || vn.includes('hindi');
+      });
+      if (regionalHindi) {
+        return { voice: regionalHindi, matchType: 'regional' };
+      }
+    }
+
+    return { voice: null, matchType: 'none' };
+  }
+
+  function clearAudioPlayer() {
+    clearTimeout(audioTimeoutTimer);
+    audioTimeoutTimer = null;
+    if (audioPlayer) {
+      audioPlayer.onended = null;
+      audioPlayer.onerror = null;
+      audioPlayer.onplaying = null;
+      try {
+        audioPlayer.pause();
+        audioPlayer.removeAttribute('src');
+        audioPlayer.load();
+      } catch (e) {}
+      audioPlayer = null;
+    }
+  }
+
   function speakText(text, langCode) {
     if (!text || !text.trim()) return;
 
-    // Toggle: if currently speaking, clicking Pronounce halts playback
-    if (isPlayingSpeech) {
+    const cleanText = text.trim();
+    const requestKey = `${langCode}:${cleanText}`;
+
+    // Clicking Pronounce on the same active phrase toggles playback off;
+    // clicking on a different phrase cancels previous playback and plays the new one.
+    if (isPlayingSpeech && currentSpeechKey === requestKey) {
       stopSpeaking();
       return;
     }
 
     stopSpeaking();
-    stopListening();
+    stopListening(false);
 
-    const accentName = getAccentTitle(langCode);
-
-    // Show visualizer
-    els.audioWaveBox.classList.remove('hidden');
-    els.audioWaveBox.classList.add('inline-flex');
+    playbackSessionId += 1;
+    const sessionId = playbackSessionId;
+    currentSpeechKey = requestKey;
     isPlayingSpeech = true;
 
-    // Chunk full passage into natural spoken segments
-    speechQueue = splitTextForAudio(text.trim());
+    if (els.audioWaveBox) {
+      els.audioWaveBox.classList.remove('hidden');
+      els.audioWaveBox.classList.add('inline-flex');
+    }
+
+    speechQueue = splitTextForAudio(cleanText);
     speechQueueIndex = 0;
 
-    showToast(`Speaking in ${accentName}...`);
-    playNextSpeechChunk(langCode);
+    const langObj = getLang(langCode);
+    showToast(`Playing ${langObj.name} voice...`);
+    playNextSpeechChunk(langCode, sessionId);
   }
 
-  function playNextSpeechChunk(langCode) {
-    if (!isPlayingSpeech || speechQueueIndex >= speechQueue.length) {
-      stopSpeaking();
+  function playNextSpeechChunk(langCode, sessionId) {
+    if (!isPlayingSpeech || sessionId !== playbackSessionId || speechQueueIndex >= speechQueue.length) {
+      if (sessionId === playbackSessionId) stopSpeaking();
       return;
     }
 
     const chunk = speechQueue[speechQueueIndex];
     speechQueueIndex++;
 
-    const encoded = encodeURIComponent(chunk);
-    // Primary: Google Studio Neural stream via googleapis (clean and reliable without referer)
-    const ttsUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${encodeURIComponent(langCode)}&q=${encoded}`;
+    const advance = () => {
+      if (isPlayingSpeech && sessionId === playbackSessionId) {
+        playNextSpeechChunk(langCode, sessionId);
+      }
+    };
 
-    if (audioPlayer) {
-      audioPlayer.pause();
-      audioPlayer = null;
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!isOnline) {
+      speakChunkViaSpeechSynthesis(chunk, langCode, advance, sessionId);
+      return;
     }
 
-    try {
-      audioPlayer = new Audio();
-      audioPlayer.referrerPolicy = 'no-referrer';
-      audioPlayer.crossOrigin = 'anonymous';
-      audioPlayer.src = ttsUrl;
-      audioPlayer.playbackRate = state.speechSpeed || 1.0;
+    // Best-effort primary Google TTS endpoint (no crossOrigin header; endpoint has no CORS headers)
+    const primaryUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${encodeURIComponent(langCode)}&q=${encodeURIComponent(chunk)}`;
+    playAudioUrlWithFallback(primaryUrl, sessionId, advance, () => {
+      if (!isPlayingSpeech || sessionId !== playbackSessionId) return;
+      tryAlternateTTS(chunk, langCode, advance, sessionId);
+    });
+  }
 
-      let hasEnded = false;
-      const onEndedHandler = () => {
-        if (!hasEnded) {
-          hasEnded = true;
-          if (isPlayingSpeech) playNextSpeechChunk(langCode);
+  function playAudioUrlWithFallback(url, sessionId, onSuccessEnd, onFailure) {
+    clearAudioPlayer();
+
+    let settled = false;
+    const failOnce = () => {
+      if (settled || sessionId !== playbackSessionId) return;
+      settled = true;
+      clearAudioPlayer();
+      onFailure();
+    };
+
+    try {
+      const player = new Audio();
+      audioPlayer = player;
+      player.referrerPolicy = 'no-referrer';
+      player.playbackRate = state.speechSpeed || 1.0;
+
+      // Timeout guard so stalled streams never trap the UI in Speaking state
+      audioTimeoutTimer = setTimeout(() => {
+        failOnce();
+      }, 6000);
+
+      player.onplaying = () => {
+        clearTimeout(audioTimeoutTimer);
+        audioTimeoutTimer = null;
+        if (sessionId === playbackSessionId) {
+          player.playbackRate = state.speechSpeed || 1.0;
         }
       };
 
-      audioPlayer.onended = onEndedHandler;
-
-      audioPlayer.onerror = (e) => {
-        console.warn(`Primary TTS stream failed for ${langCode}, trying alternate Google endpoint:`, e);
-        tryAlternateTTS(chunk, langCode, () => {
-          if (isPlayingSpeech) playNextSpeechChunk(langCode);
-        });
+      player.onended = () => {
+        if (settled || sessionId !== playbackSessionId) return;
+        settled = true;
+        clearAudioPlayer();
+        onSuccessEnd();
       };
 
-      const playPromise = audioPlayer.play();
+      player.onerror = () => {
+        failOnce();
+      };
+
+      player.src = url;
+      const playPromise = player.play();
       if (playPromise !== undefined) {
-        playPromise.catch(err => {
-          console.warn('Playback error, switching to alternate TTS:', err);
-          tryAlternateTTS(chunk, langCode, () => {
-            if (isPlayingSpeech) playNextSpeechChunk(langCode);
-          });
+        playPromise.catch(() => {
+          failOnce();
         });
       }
-    } catch (err) {
-      speakChunkViaSpeechSynthesis(chunk, langCode, () => {
-        if (isPlayingSpeech) playNextSpeechChunk(langCode);
-      });
-    }
-  }
-
-  function tryAlternateTTS(chunk, langCode, onChunkEnd) {
-    const encoded = encodeURIComponent(chunk);
-    const altUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encoded}&tl=${encodeURIComponent(langCode)}&client=tw-ob`;
-
-    try {
-      if (audioPlayer) {
-        audioPlayer.pause();
-        audioPlayer = null;
-      }
-      audioPlayer = new Audio();
-      audioPlayer.referrerPolicy = 'no-referrer';
-      audioPlayer.src = altUrl;
-      audioPlayer.playbackRate = state.speechSpeed || 1.0;
-
-      audioPlayer.onended = () => {
-        if (onChunkEnd) onChunkEnd();
-      };
-
-      audioPlayer.onerror = () => {
-        // Fallback to Web Speech Synthesis
-        speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd);
-      };
-
-      audioPlayer.play().catch(() => {
-        speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd);
-      });
     } catch (e) {
-      speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd);
+      failOnce();
     }
   }
 
-  // Strict Native Fallback for Web Speech API with regional Indian fallback for Punjabi
-  function speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd) {
-    if (!window.speechSynthesis) {
-      if (onChunkEnd) onChunkEnd();
+  function tryAlternateTTS(chunk, langCode, onChunkEnd, sessionId) {
+    if (!isPlayingSpeech || sessionId !== playbackSessionId) return;
+
+    const altUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${encodeURIComponent(langCode)}&client=tw-ob`;
+    playAudioUrlWithFallback(altUrl, sessionId, onChunkEnd, () => {
+      if (!isPlayingSpeech || sessionId !== playbackSessionId) return;
+      speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd, sessionId);
+    });
+  }
+
+  function speakChunkViaSpeechSynthesis(chunk, langCode, onChunkEnd, sessionId) {
+    if (!isPlayingSpeech || sessionId !== playbackSessionId) return;
+
+    const targetLangObj = getLang(langCode);
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      stopSpeaking();
+      showToast(`Voice playback unavailable for ${targetLangObj.name} on this browser.`);
       return;
+    }
+
+    const { voice, matchType } = findBestSpeechVoice(langCode);
+
+    // Never pretend a matching native voice exists when none is installed
+    if (matchType === 'none' || !voice) {
+      stopSpeaking();
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const msg = isOffline
+        ? `Offline voice unavailable: no ${targetLangObj.name} voice is installed on this device.`
+        : `Voice unavailable: ${targetLangObj.name} is not supported by hosted TTS and has no installed device voice.`;
+      showToast(msg);
+      return;
+    }
+
+    if (matchType === 'regional' && speechQueueIndex === 1) {
+      showToast(`No local ${targetLangObj.name} voice installed; using Hindi fallback voice.`);
     }
 
     try {
       window.speechSynthesis.cancel();
       window.speechSynthesis.resume();
 
-      const targetLangObj = getLang(langCode);
-      const speechLocale = targetLangObj.speech || 'en-US';
       const utterance = new SpeechSynthesisUtterance(chunk);
       utterance.rate = state.speechSpeed || 1.0;
-      utterance.lang = speechLocale;
+      utterance.voice = voice;
+      utterance.lang = voice.lang || targetLangObj.speech || 'en-US';
 
-      const voices = window.speechSynthesis.getVoices();
-      let matchedVoice = null;
-
-      // 1. Exact locale match
-      matchedVoice = voices.find(v => v.lang.toLowerCase() === speechLocale.toLowerCase());
-
-      // 2. Prefix match (e.g. starts with 'pa' or 'hi')
-      if (!matchedVoice) {
-        matchedVoice = voices.find(v => v.lang.toLowerCase().startsWith(langCode.toLowerCase()));
-      }
-
-      // 3. Name match (e.g. contains 'punjabi' or 'hindi')
-      if (!matchedVoice) {
-        matchedVoice = voices.find(v => v.name.toLowerCase().includes(targetLangObj.name.toLowerCase()));
-      }
-
-      // 4. Special fallback for Punjabi/Hindi: use Hindi or Indian English voice if dedicated Punjabi voice is missing on device
-      if (!matchedVoice && (langCode === 'pa' || langCode === 'hi')) {
-        matchedVoice = voices.find(v => 
-          v.lang.toLowerCase().includes('hi') || 
-          v.name.toLowerCase().includes('hindi') || 
-          v.name.toLowerCase().includes('india') ||
-          v.lang.toLowerCase().includes('in')
-        );
-      }
-
-      if (matchedVoice) {
-        utterance.voice = matchedVoice;
-      }
-
-      utterance.onend = () => {
-        if (onChunkEnd) onChunkEnd();
+      let finished = false;
+      const finishOnce = () => {
+        if (finished || sessionId !== playbackSessionId) return;
+        finished = true;
+        onChunkEnd();
       };
 
-      utterance.onerror = (e) => {
-        console.warn('SpeechSynthesis utterance error:', e);
-        if (onChunkEnd) onChunkEnd();
+      utterance.onend = finishOnce;
+      utterance.onerror = () => {
+        if (sessionId !== playbackSessionId) return;
+        stopSpeaking();
+        showToast(`Unable to play ${targetLangObj.name} voice on this device.`);
       };
 
       window.speechSynthesis.speak(utterance);
     } catch (e) {
-      console.warn('SpeechSynthesis invocation exception:', e);
-      if (onChunkEnd) onChunkEnd();
+      console.warn('SpeechSynthesis invocation failed:', e);
+      stopSpeaking();
+      showToast(`Voice playback unavailable for ${targetLangObj.name}.`);
     }
   }
 
   function stopSpeaking() {
+    playbackSessionId += 1;
     isPlayingSpeech = false;
+    currentSpeechKey = '';
     speechQueue = [];
     speechQueueIndex = 0;
 
-    if (audioPlayer) {
-      audioPlayer.pause();
-      audioPlayer = null;
-    }
+    clearAudioPlayer();
+
     if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch (e) {}
     }
-    els.audioWaveBox.classList.add('hidden');
-    els.audioWaveBox.classList.remove('inline-flex');
+
+    if (els.audioWaveBox) {
+      els.audioWaveBox.classList.add('hidden');
+      els.audioWaveBox.classList.remove('inline-flex');
+    }
   }
 
   // --- TWO-WAY VOICE CONVERSATION MODE ---
@@ -984,10 +1308,9 @@
     try {
       const res = await translateMultiEngine(spokenText, speakerLang, targetLang);
       appendConvoBubble(res.text, targetLang, isPersonA ? 'right' : 'left', true);
-      // Auto pronounce translation in authentic original accent!
       speakText(res.text, targetLang);
     } catch (e) {
-      appendConvoBubble('Translation failed.', targetLang, isPersonA ? 'right' : 'left', true);
+      appendConvoBubble(e.message || 'Translation failed.', targetLang, isPersonA ? 'right' : 'left', true);
     }
   }
 
@@ -996,26 +1319,42 @@
     const bubble = document.createElement('div');
     bubble.className = `flex flex-col ${align === 'right' ? 'items-end' : 'items-start'} animate-fadeIn`;
 
-    bubble.innerHTML = `
-      <div class="max-w-[80%] rounded-2xl p-4 shadow-md ${
-        align === 'right' 
-          ? 'bg-[#262421] border border-[#c8933b]/40 text-white rounded-tr-none' 
-          : 'bg-[#181818] border border-[#2a2825] text-white rounded-tl-none'
-      }">
-        <div class="flex items-center gap-1.5 text-[11px] font-mono text-[#c8933b] mb-1">
-          <span>${lang.flag} ${lang.name}</span>
-          ${isTranslated ? '<span class="text-[9px] px-1.5 py-0.2 rounded bg-[#121212] text-[#8e887f]">Translated</span>' : ''}
-        </div>
-        <p class="text-base font-serif leading-relaxed">${text}</p>
-        <button class="mt-2 text-xs text-[#8e887f] hover:text-[#c8933b] flex items-center gap-1 convo-speak-btn">
-          <i class="fa-solid fa-volume-high text-[10px]"></i> Speak (${getAccentTitle(langCode)})
-        </button>
-      </div>
-    `;
+    const card = document.createElement('div');
+    card.className = `max-w-[80%] rounded-2xl p-4 shadow-md ${
+      align === 'right'
+        ? 'bg-[#262421] border border-[#c8933b]/40 text-white rounded-tr-none'
+        : 'bg-[#181818] border border-[#2a2825] text-white rounded-tl-none'
+    }`;
 
-    bubble.querySelector('.convo-speak-btn').addEventListener('click', () => {
+    const header = document.createElement('div');
+    header.className = 'flex items-center gap-1.5 text-[11px] font-mono text-[#c8933b] mb-1';
+    const langSpan = document.createElement('span');
+    langSpan.textContent = `${lang.flag} ${lang.name}`;
+    header.appendChild(langSpan);
+
+    if (isTranslated) {
+      const badge = document.createElement('span');
+      badge.className = 'text-[9px] px-1.5 py-0.5 rounded bg-[#121212] text-[#8e887f]';
+      badge.textContent = 'Translated';
+      header.appendChild(badge);
+    }
+
+    const body = document.createElement('p');
+    body.className = 'text-base font-serif leading-relaxed';
+    body.textContent = text;
+
+    const speakBtn = document.createElement('button');
+    speakBtn.className = 'mt-2 text-xs text-[#8e887f] hover:text-[#c8933b] flex items-center gap-1 convo-speak-btn';
+    speakBtn.innerHTML = '<i class="fa-solid fa-volume-high text-[10px]"></i> ';
+    speakBtn.appendChild(document.createTextNode(`Speak (${lang.name})`));
+    speakBtn.addEventListener('click', () => {
       speakText(text, langCode);
     });
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(speakBtn);
+    bubble.appendChild(card);
 
     els.convoFeed.appendChild(bubble);
     els.convoFeed.scrollTop = els.convoFeed.scrollHeight;
@@ -1102,7 +1441,6 @@
       els.phrasebookList.appendChild(section);
     });
 
-    // Attach listeners
     els.phrasebookList.querySelectorAll('.phrasebook-speak-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         speakText(btn.dataset.text, 'pa');
@@ -1115,6 +1453,7 @@
         setSourceLanguage('en');
         setTargetLanguage('pa');
         els.sourceText.value = btn.dataset.en;
+        state.baseRecordingText = btn.dataset.en;
         updateCharCount();
         triggerTranslation();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1142,16 +1481,24 @@
     state.history.unshift(item);
     if (state.history.length > 50) state.history.pop();
     persistHistory();
-    renderHistoryList();
+
+    // Only rebuild History DOM when the History view is currently visible
+    if (els.viewHistory && !els.viewHistory.classList.contains('hidden')) {
+      renderHistoryList();
+    }
   }
 
   function renderHistoryList() {
     els.historyList.innerHTML = '';
     if (state.history.length === 0) {
-      els.historyList.innerHTML = `<div class="py-12 text-center text-[#8e887f] font-mono text-sm">No recent translations recorded.</div>`;
+      const empty = document.createElement('div');
+      empty.className = 'py-12 text-center text-[#8e887f] font-mono text-sm';
+      empty.textContent = 'No recent translations recorded.';
+      els.historyList.appendChild(empty);
       return;
     }
 
+    const fragment = document.createDocumentFragment();
     state.history.forEach(item => {
       const sLang = getLang(item.sl);
       const tLang = getLang(item.tl);
@@ -1159,49 +1506,73 @@
       const card = document.createElement('div');
       card.className = 'bg-[#151515] hairline-border rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-[#453e34] transition';
 
-      card.innerHTML = `
-        <div class="space-y-1.5 flex-grow">
-          <div class="flex items-center gap-2 text-[11px] font-mono text-[#c8933b]">
-            <span>${sLang.name} &rarr; ${tLang.name}</span>
-            <span class="text-[#555]">&bull;</span>
-            <span class="text-[#8e887f]">${item.timestamp}</span>
-          </div>
-          <div class="text-sm text-[#8e887f] font-sans">${item.source}</div>
-          <div class="text-base text-white font-serif font-bold">${item.translated}</div>
-        </div>
-        <div class="flex items-center gap-2 self-end md:self-center">
-          <button class="hist-speak-btn p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#c8933b] text-xs transition" title="Speak translation">
-            <i class="fa-solid fa-volume-high"></i>
-          </button>
-          <button class="hist-copy-btn p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#8e887f] hover:text-white text-xs transition" title="Copy translation">
-            <i class="fa-regular fa-copy"></i>
-          </button>
-          <button class="hist-reuse-btn px-3 py-1.5 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-white text-xs transition">
-            Reuse
-          </button>
-        </div>
-      `;
+      const info = document.createElement('div');
+      info.className = 'space-y-1.5 flex-grow';
 
-      card.querySelector('.hist-speak-btn').addEventListener('click', () => {
-        speakText(item.translated, item.tl);
-      });
+      const meta = document.createElement('div');
+      meta.className = 'flex items-center gap-2 text-[11px] font-mono text-[#c8933b]';
+      const pairSpan = document.createElement('span');
+      pairSpan.textContent = `${sLang.name} → ${tLang.name}`;
+      const dotSpan = document.createElement('span');
+      dotSpan.className = 'text-[#555]';
+      dotSpan.textContent = '•';
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'text-[#8e887f]';
+      timeSpan.textContent = item.timestamp || '';
+      meta.appendChild(pairSpan);
+      meta.appendChild(dotSpan);
+      meta.appendChild(timeSpan);
 
-      card.querySelector('.hist-copy-btn').addEventListener('click', () => {
-        copyToClipboard(item.translated);
-      });
+      const srcEl = document.createElement('div');
+      srcEl.className = 'text-sm text-[#8e887f] font-sans';
+      srcEl.textContent = item.source;
 
-      card.querySelector('.hist-reuse-btn').addEventListener('click', () => {
+      const tgtEl = document.createElement('div');
+      tgtEl.className = 'text-base text-white font-serif font-bold';
+      tgtEl.textContent = item.translated;
+
+      info.appendChild(meta);
+      info.appendChild(srcEl);
+      info.appendChild(tgtEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'flex items-center gap-2 self-end md:self-center';
+
+      const speakBtn = document.createElement('button');
+      speakBtn.className = 'hist-speak-btn p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#c8933b] text-xs transition';
+      speakBtn.title = 'Speak translation';
+      speakBtn.innerHTML = '<i class="fa-solid fa-volume-high"></i>';
+      speakBtn.addEventListener('click', () => speakText(item.translated, item.tl));
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'hist-copy-btn p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#8e887f] hover:text-white text-xs transition';
+      copyBtn.title = 'Copy translation';
+      copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i>';
+      copyBtn.addEventListener('click', () => copyToClipboard(item.translated));
+
+      const reuseBtn = document.createElement('button');
+      reuseBtn.className = 'hist-reuse-btn px-3 py-1.5 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-white text-xs transition';
+      reuseBtn.textContent = 'Reuse';
+      reuseBtn.addEventListener('click', () => {
         switchView('translator');
         setSourceLanguage(item.sl);
         setTargetLanguage(item.tl);
         els.sourceText.value = item.source;
+        state.baseRecordingText = item.source;
         updateCharCount();
         triggerTranslation();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
 
-      els.historyList.appendChild(card);
+      actions.appendChild(speakBtn);
+      actions.appendChild(copyBtn);
+      actions.appendChild(reuseBtn);
+
+      card.appendChild(info);
+      card.appendChild(actions);
+      fragment.appendChild(card);
     });
+    els.historyList.appendChild(fragment);
   }
 
   // --- VIEW SWITCHING ---
@@ -1269,14 +1640,17 @@
   }
 
   function showToast(msg) {
+    clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+
     els.toastMessage.textContent = msg;
     els.toast.classList.remove('hidden', 'translate-y-4');
     els.toast.classList.add('translate-y-0');
 
-    setTimeout(() => {
+    toastTimer = setTimeout(() => {
       els.toast.classList.add('translate-y-4');
-      setTimeout(() => els.toast.classList.add('hidden'), 300);
-    }, 2800);
+      toastHideTimer = setTimeout(() => els.toast.classList.add('hidden'), 300);
+    }, 3200);
   }
 
   function updateCharCount() {
@@ -1291,7 +1665,7 @@
       return;
     }
     const tLang = getLang(state.targetLang);
-    els.fsTargetLang.textContent = `${tLang.name} (${tLang.native}) • ${getAccentTitle(state.targetLang)}`;
+    els.fsTargetLang.textContent = `${tLang.name} (${tLang.native}) • ${getVoiceBadgeLabel(state.targetLang)}`;
     els.fsTargetText.textContent = state.translatedText;
     els.fsSourceText.textContent = `"${state.sourceText}"`;
     els.fullscreenModal.classList.remove('hidden');
@@ -1303,6 +1677,16 @@
 
   // --- EVENT BINDINGS ---
   function bindEvents() {
+    window.addEventListener('online', () => {
+      updateNetworkStatusUI();
+      showToast('Connection restored. Live translation is online.');
+    });
+
+    window.addEventListener('offline', () => {
+      updateNetworkStatusUI();
+      showToast('You are offline. Punjabi Vault text and exact offline phrase matches remain available.');
+    });
+
     // Nav bar clicks
     els.navTranslator.addEventListener('click', () => switchView('translator'));
     els.navConversation.addEventListener('click', () => switchView('conversation'));
@@ -1325,6 +1709,9 @@
 
     // Input typing with debounce
     els.sourceText.addEventListener('input', () => {
+      if (!state.userWantsRecording) {
+        state.baseRecordingText = els.sourceText.value;
+      }
       updateCharCount();
       clearTimeout(debounceTimer);
       if (els.sourceText.value.trim().length === 0) {
@@ -1338,8 +1725,10 @@
 
     // Clear Source
     els.btnClearSource.addEventListener('click', () => {
-      stopListening();
+      stopListening(false);
+      stopSpeaking();
       els.sourceText.value = '';
+      state.sourceText = '';
       state.baseRecordingText = '';
       updateCharCount();
       clearTargetUI();
@@ -1356,8 +1745,8 @@
 
     // Continuous Voice Dictation (Mic Toggle)
     els.btnMic.addEventListener('click', () => {
-      if (state.userWantsRecording) {
-        stopListening();
+      if (state.userWantsRecording && state.activeListeningMode === 'studio') {
+        stopListening(true);
         showToast('Voice recording stopped. Passage preserved.');
       } else {
         startListening('studio');
@@ -1366,15 +1755,15 @@
 
     if (els.btnStopContinuous) {
       els.btnStopContinuous.addEventListener('click', () => {
-        stopListening();
+        stopListening(true);
         showToast('Voice recording stopped. Passage preserved.');
       });
     }
 
-    // Listen to Source in its Original Accent
+    // Listen to Source
     els.btnSpeakSource.addEventListener('click', () => {
       const text = els.sourceText.value.trim();
-      const sLang = state.sourceLang === 'auto' ? (state.detectedLang || 'en') : state.sourceLang;
+      const sLang = state.sourceLang === 'auto' ? (state.detectedLang || (containsGurmukhi(text) ? 'pa' : 'en')) : state.sourceLang;
       speakText(text, sLang);
     });
 
@@ -1383,7 +1772,6 @@
       try {
         const text = await navigator.clipboard.readText();
         if (text) {
-          // If text exists, append nicely
           if (els.sourceText.value.trim()) {
             els.sourceText.value = els.sourceText.value.trim() + '\n' + text;
           } else {
@@ -1399,14 +1787,17 @@
       }
     });
 
-    // Speak Target Text in Authentic Original Accent
+    // Speak Target Text
     els.btnSpeakTarget.addEventListener('click', () => {
       speakText(state.translatedText, state.targetLang);
     });
 
     // Speed selector
     els.voiceSpeedSelect.addEventListener('change', (e) => {
-      state.speechSpeed = parseFloat(e.target.value);
+      state.speechSpeed = parseFloat(e.target.value) || 1.0;
+      if (audioPlayer) {
+        audioPlayer.playbackRate = state.speechSpeed;
+      }
     });
 
     // Copy Target
@@ -1441,18 +1832,16 @@
     // Convo Mics
     els.btnConvoMicA.addEventListener('click', () => {
       if (state.isListening && state.activeListeningMode === 'convo-a') {
-        stopListening();
+        stopListening(false);
       } else {
-        els.btnConvoMicA.classList.add('recording-pulse');
         startListening('convo-a', 'en');
       }
     });
 
     els.btnConvoMicB.addEventListener('click', () => {
       if (state.isListening && state.activeListeningMode === 'convo-b') {
-        stopListening();
+        stopListening(false);
       } else {
-        els.btnConvoMicB.classList.add('recording-pulse');
         startListening('convo-b', 'pa');
       }
     });
@@ -1461,7 +1850,6 @@
     els.phraseStarters.querySelectorAll('.phrase-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         const phrase = btn.dataset.phrase;
-        // Append or replace
         if (els.sourceText.value.trim()) {
           els.sourceText.value = els.sourceText.value.trim() + ' ' + phrase;
         } else {
@@ -1484,22 +1872,19 @@
 
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
-      // Ctrl + Enter to Translate
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         triggerTranslation();
       }
-      // Ctrl + Shift + S to Swap
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         swapLanguages();
       }
-      // Escape to close modals or stop speaking/listening
       if (e.key === 'Escape') {
         closeLanguageModal();
         closeFullscreen();
         stopSpeaking();
-        stopListening();
+        stopListening(true);
       }
     });
 
@@ -1511,7 +1896,6 @@
     }
   }
 
-  // Run on DOM ready
   document.addEventListener('DOMContentLoaded', init);
 
 })();

@@ -1,0 +1,22 @@
+{
+  "name": "Dutton Translator",
+  "short_name": "Dutton Translator",
+  "description": "Punjabi-first translation across 105 target languages with curated offline phrasebook and voice-assisted playback.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#121212",
+  "icons": [
+    {
+      "src": "logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

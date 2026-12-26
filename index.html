@@ -4,8 +4,10 @@
   <meta charset="UTF-8">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Dutton Translator — Universal & Punjabi Voice Translation</title>
-  <meta name="description" content="Official Dutton Translator by Dutton & Co. Real-time translation across 130+ languages including Punjabi, equipped with live voice recognition and text-to-speech.">
+  <title>Dutton Translator — Punjabi-First &amp; 105-Language Translation</title>
+  <meta name="description" content="Dutton Translator supports text translation across 105 target languages, with a Punjabi-first experience featuring Gurmukhi text, Romanized pronunciation guidance, a curated phrasebook, continuous dictation and voice-assisted translation.">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#121212">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="logo.png">
@@ -120,14 +122,14 @@
     <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2 hairline-b">
       <div>
         <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-[#1e1d1b] border border-[#2a2825] text-[11px] font-mono text-[#c8933b] mb-2">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span>130+ WORLD LANGUAGES &bull; FULL PUNJABI VOICE SUITE</span>
+          <span id="network-status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span id="network-status-banner">105 TARGET LANGUAGES + AUTO DETECT &bull; PUNJABI-FIRST VOICE SUITE</span>
         </div>
         <h1 class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold text-white tracking-tight">
           Precision Translation. Across Every Frontier.
         </h1>
-        <p class="text-sm text-[#8e887f] mt-1 max-w-2xl">
-          Engineered by Dutton &amp; Co. with speech synthesis, live microphone dictation, and native Gurmukhi Punjabi translation.
+        <p class="text-sm text-[#8e887f] mt-1 max-w-3xl">
+          Dutton Translator supports text translation across 105 target languages, with a Punjabi-first experience featuring Gurmukhi text, Romanized pronunciation guidance, a curated phrasebook, continuous dictation and voice-assisted translation. Voice availability varies by language, browser and installed device voices. Selected phrasebook text is available offline after the application has loaded.
         </p>
       </div>
 
@@ -260,7 +262,7 @@
               </div>
 
               <!-- Source Speaker (Text to Speech) -->
-              <button id="btn-speak-source" class="p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#8e887f] hover:text-white transition" title="Listen to input in original accent">
+              <button id="btn-speak-source" class="p-2 rounded-lg bg-[#1e1d1b] border border-[#2a2825] hover:border-[#c8933b] text-[#8e887f] hover:text-white transition" title="Listen to input">
                 <i class="fa-solid fa-volume-high text-sm"></i>
               </button>
 
@@ -295,10 +297,10 @@
               <span id="target-lang-display" class="text-xs font-mono font-medium uppercase tracking-wider text-[#c8933b]">
                 Punjabi (ਪੰਜਾਬੀ)
               </span>
-              <!-- Authentic Accent Indicator Badge -->
-              <span id="accent-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#c8933b]/15 text-[#c8933b] border border-[#c8933b]/35 text-[10px] font-mono">
-                <i class="fa-solid fa-certificate text-[9px]"></i>
-                <span id="accent-name">Original Punjabi Accent</span>
+              <!-- Voice Locale Indicator Badge -->
+              <span id="accent-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#c8933b]/15 text-[#c8933b] border border-[#c8933b]/35 text-[10px] font-mono" title="Voice availability varies by language, browser, and installed device voices">
+                <i class="fa-solid fa-volume-high text-[9px]"></i>
+                <span id="accent-name">Punjabi Voice (pa-IN)</span>
               </span>
             </div>
 
@@ -309,7 +311,7 @@
                 <span class="text-[11px] font-mono">Translating...</span>
               </div>
               <span id="engine-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-[#121212] border border-[#2a2825] text-[#8e887f]">
-                Dutton Neural
+                Ready
               </span>
             </div>
           </div>
@@ -537,7 +539,7 @@
       <div class="px-6 py-4 hairline-b bg-[#151515] flex items-center justify-between">
         <div>
           <h3 id="modal-title" class="font-serif font-bold text-lg text-white">Select Language</h3>
-          <p class="text-xs text-[#8e887f]">Choose from over 130 worldwide languages</p>
+          <p class="text-xs text-[#8e887f]">Choose from 105 target languages (plus Auto Detect for source)</p>
         </div>
         <button id="btn-close-modal" class="w-8 h-8 rounded-full bg-[#1e1d1b] border border-[#2a2825] text-[#8e887f] hover:text-white flex items-center justify-center transition">
           <i class="fa-solid fa-xmark"></i>
@@ -615,12 +617,12 @@
 
       <!-- System status -->
       <div class="flex items-center gap-6 text-xs font-mono">
-        <div class="flex items-center gap-1.5 text-emerald-400">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span>Core Engines Operational</span>
+        <div id="footer-network-indicator" class="flex items-center gap-1.5 text-emerald-400">
+          <span id="footer-network-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span id="footer-network-text">Online &bull; Ready</span>
         </div>
         <div class="text-[#666]">
-          Punjabi Neural Pack v4.2
+          105 Target Languages &bull; Punjabi-First
         </div>
       </div>
 
